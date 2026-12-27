@@ -1,4 +1,8 @@
 # DungeonCrawler
+
+[![Native Build and Tests](https://github.com/J4ck4b14/DungeonCrawler/actions/workflows/ci.yml/badge.svg)](https://github.com/J4ck4b14/DungeonCrawler/actions/workflows/ci.yml)
+
+Native CI compiles the C++20 project and runs its CTest regression suite on Windows and Linux. JUnit reports for both platforms are available from the [workflow runs](https://github.com/J4ck4b14/DungeonCrawler/actions/workflows/ci.yml).
  
 A terminal roguelike written from scratch in C++20. Runs natively — and in your browser.
  
