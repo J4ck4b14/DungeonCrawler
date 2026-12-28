@@ -4,6 +4,7 @@
 #include "BreachRules.h"
 #include "Perception.h"
 #include "entities/EnemyFactory.h"
+#include "entities/EnemyDefinitions.h"
 #include "combat/CombatSystem.h"
 #include "combat/EncounterRules.h"
 #include "presentation/ExplorationDisplay.h"
@@ -99,12 +100,13 @@ void Dungeon::PrintMap() const {
 
 bool Dungeon::HandleCombat(Player& player) {
 	static RNG rng;
-	const int enemyCount = EncounterRules::DetermineEnemyCount(
-		currentLevel_, rng.NextInt(1, 100));
+	const bool firstFight=gameStats_.totalKills==0;
+    const int enemyCount = firstFight?1:EncounterRules::DetermineEnemyCount(
+        currentLevel_, rng.NextInt(1, 100));
 	std::vector<Enemy> enemies;
 	enemies.reserve(enemyCount);
 	for (int i = 0; i < enemyCount; ++i) {
-		enemies.push_back(EnemyFactory::CreateEnemy(currentLevel_));
+		enemies.push_back(firstFight?EnemyFactory::CreateEnemy(GetEnemyDefinitions().front(),1,rng):EnemyFactory::CreateEnemy(currentLevel_,rng));
 	}
 	MusicSystem::Play(MusicSystem::Scene::Combat);
 	const bool won = CombatSystem::ResolveCombat(

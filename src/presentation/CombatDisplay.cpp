@@ -12,6 +12,10 @@ std::string MakeMeter(int current, int maximum, int width) {
 }
 
 void PrintEncounterIntro(const std::vector<Enemy>& enemies) {
+    if(enemies.size()==1&&enemies.front().IsParryLesson()){
+        std::cout<<"\n  A Slime blocks your path. Its core is sealed.\n";
+        return;
+    }
 	std::cout << "\n+====================================================================+\n";
 	if (enemies.size() == 1) {
 		std::cout << "  A " << enemies.front().GetName() << " appears!\n";
@@ -33,6 +37,14 @@ void PrintRoundHeader(int round, const Player& player,
 	const std::vector<TurnAction>& plannedActions,
 	const std::vector<bool>& plannedIntentPending,
 	const std::vector<bool>& plannedCommitments) {
+    if(enemies.size()==1&&enemies.front().IsParryLesson()){
+        const auto& slime=enemies.front();
+        std::cout<<"\n  HP "<<player.GetHP()<<"/"<<player.GetMaxHP()<<"   MP "<<player.GetMana()<<"/"<<player.GetMaxMana()<<"\n";
+        std::cout<<"  SLIME  "<<(slime.IsDamageImmune()?"[SEALED]":"[EXPOSED]")<<"\n";
+        if(!slime.IsDamageImmune())std::cout<<"  HP "<<MakeMeter(slime.GetHP(),slime.GetMaxHP(),14)<<" "<<slime.GetHP()<<"/"<<slime.GetMaxHP()<<"\n";
+        return;
+    }
+
 	std::cout << "\n+====================================================================+\n";
 	std::cout << "| ROUND " << round << "  |  TURN ORDER: ";
 	for (size_t i = 0; i < initiativeOrder.size(); ++i) {
@@ -70,7 +82,8 @@ void PrintRoundHeader(int round, const Player& player,
 			std::cout << enemy.GetName() << "  [DEFEATED]\n";
 			continue;
 		}
-		enemy.PrintStatus(knowledge[i]);
+		if(enemy.IsDamageImmune())std::cout << enemy.GetName() << "  [SEALED]\n";
+        else enemy.PrintStatus(knowledge[i]);
 		if (knowledge[i] >= EnemyKnowledge::Partial) {
 			std::cout << "|      HP " << MakeMeter(enemy.GetHP(), enemy.GetMaxHP(), 14)
 				<< " " << enemy.GetHP() << "/" << enemy.GetMaxHP() << "\n";

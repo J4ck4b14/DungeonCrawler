@@ -37,6 +37,10 @@ public:
 	SpellElement GetWeakness() const;
 	int GetRank() const;
 	EnemyArchetype GetArchetype() const;
+    void BeginParryLesson();
+    bool IsParryLesson() const { return parryLesson_; }
+    bool IsDamageImmune() const override { return parrySealed_; }
+    bool BreakParrySeal();
 	std::optional<StatusEffect> RollOnHitStatus(RNG& rng) const;
 	void SuppressRegeneration(int actions = 2);
 	bool IsRegenerationSuppressed() const;
@@ -49,4 +53,5 @@ private:
 	EnemyArchetype archetype_ = EnemyArchetype::Slime;
 	EnemyBehaviorState behaviorState_;
 	int regenerationSuppressedActions_ = 0;
+    bool parryLesson_=false, parrySealed_=false;
 };

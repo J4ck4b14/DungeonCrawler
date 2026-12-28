@@ -29,6 +29,7 @@ public:
 	int GetIntelligence() const;
 	int GetMana() const;
 	virtual int GetMaxMana() const;
+	virtual bool IsDamageImmune() const { return false; }
 	bool IsAlive() const;
 	bool IsDefending() const;
 	DefenseStance GetDefenseStance() const;

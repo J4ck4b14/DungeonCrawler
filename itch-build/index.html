@@ -65,6 +65,11 @@
     padding: 8px 16px;
     border-radius: 4px;
   }
+  #parrybar { display: none; gap: 8px; padding-top: 6px; }
+  #parrybar.active { display: flex; }
+  #parrybar button { flex: 1; background: #1c2a1c; color: #7dff7d;
+    border: 1px solid #2f4f2f; border-radius: 4px; padding: 12px;
+    font: bold 18px monospace; touch-action: manipulation; }
   @media (pointer: coarse) {
     #mobilebar { display: flex; }
   }
@@ -74,6 +79,10 @@
 <div id="loading">Loading the dungeon...</div>
 <div id="wrap">
   <div id="terminal"></div>
+  <div id="parrybar" aria-label="Reactive guard controls">
+    <button data-key="A">A</button><button data-key="W">W</button>
+    <button data-key="S">S</button><button data-key="D">D</button>
+  </div>
   <div id="mobilebar">
     <input id="mobilein" type="text" autocomplete="off" autocapitalize="off"
            spellcheck="false" placeholder="Type here and press Send">
@@ -111,6 +120,30 @@ term.focus();
 let lineResolver = null;   // pending termReadLine promise resolver
 let keyResolver  = null;   // pending termWaitKey promise resolver
 let currentLine  = "";
+let timedInput = false;
+let timedQueue = [];
+function termSetTimedInput(active) {
+  timedInput = active;
+  timedQueue = [];
+  document.getElementById('parrybar').classList.toggle('active', active);
+  fitAddon.fit();
+}
+function termSyncDisplay() {
+  // Let xterm drain queued writes before timing a response.
+  return new Promise(resolve => term.write("", () => requestAnimationFrame(resolve)));
+}
+function feedTimedKey(code) {
+  if (keyResolver) { keyResolver(code); return; }
+  if (timedInput && timedQueue.length < 24) timedQueue.push(code);
+}
+document.querySelectorAll('#parrybar button').forEach(button => {
+  button.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    feedTimedKey(button.dataset.key.charCodeAt(0));
+  });
+});
+// Holding a key is not a sequence of deliberate parries.
+term.attachCustomKeyEventHandler(event => !(timedInput && event.repeat));
 
 // Write text from C++ to the terminal
 function termWrite(text) {
@@ -128,6 +161,8 @@ function termReadLine() {
 // C++ wants a single keypress within timeoutMs; resolves with the
 // char code, or 0 if the player was too slow. Used by the death-save QTE.
 function termWaitKey(timeoutMs) {
+  if (timedQueue.length) return Promise.resolve(timedQueue.shift());
+  if (timeoutMs <= 0) return Promise.resolve(0);
   return new Promise(resolve => {
     let done = false;
     const timer = setTimeout(() => {
@@ -152,8 +187,8 @@ function submitLine() {
 // Keyboard handling through xterm
 term.onData(data => {
   // Single-key QTE mode has priority
-  if (keyResolver) {
-    keyResolver(data.charCodeAt(0));
+  if (keyResolver || timedInput) {
+    feedTimedKey(data.charCodeAt(0));
     return;
   }
   if (!lineResolver) return; // game isn't asking for input
@@ -182,8 +217,8 @@ mIn.addEventListener('keydown', e => { if (e.key === 'Enter') sendMobile(); });
 function sendMobile() {
   const text = mIn.value;
   mIn.value = "";
-  if (keyResolver && text.length > 0) {
-    keyResolver(text.charCodeAt(0));
+  if ((keyResolver || timedInput) && text.length > 0) {
+    feedTimedKey(text.charCodeAt(0));
     return;
   }
   if (!lineResolver) return;

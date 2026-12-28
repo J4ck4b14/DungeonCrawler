@@ -60,3 +60,7 @@ compile_commands.json
 .idea/
 .vscode/
 itch-build/*.zip
+
+# Generated bot matrices and experiment logs
+/results/
+/results-v4/

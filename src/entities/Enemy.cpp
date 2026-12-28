@@ -31,7 +31,20 @@ TurnAction Enemy::DecideTurn() {
 }
 
 TurnAction Enemy::DecideTurn(RNG& rng) {
-	return EnemyBehavior::Decide(*this, behaviorState_, rng);
+	if(parryLesson_){
+        TurnAction action;action.type=ActionType::Attack;action.attackStyle=AttackStyle::Slash;
+        return action;
+    }
+    return EnemyBehavior::Decide(*this, behaviorState_, rng);
+}
+
+void Enemy::BeginParryLesson(){
+    if(archetype_==EnemyArchetype::Slime){parryLesson_=true;parrySealed_=true;}
+}
+bool Enemy::BreakParrySeal(){
+    if(!parrySealed_)return false;
+    parrySealed_=false;
+    return true;
 }
 
 void Enemy::ObservePlayerAction(const TurnAction& action) {

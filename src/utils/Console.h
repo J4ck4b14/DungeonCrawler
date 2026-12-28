@@ -17,7 +17,16 @@
 
 namespace Console {
 
+// Scoped by the headless driver; production always keeps real console pacing.
+inline thread_local bool Headless = false;
+struct HeadlessScope {
+	bool previous;
+	explicit HeadlessScope(bool enabled) : previous(Headless) { Headless = enabled; }
+	~HeadlessScope() { Headless = previous; }
+};
+
 inline void Clear() {
+	if (Headless) return;
 #if defined(__EMSCRIPTEN__)
 	std::cout << "\x1b[2J\x1b[3J\x1b[H";
 	std::cout.flush();
@@ -29,6 +38,7 @@ inline void Clear() {
 }
 
 inline void Sleep(int ms) {
+	if (Headless) return;
 #ifdef __EMSCRIPTEN__
 	WebConsole::Sleep(ms);
 #else
@@ -49,6 +59,7 @@ inline void PrintSlowLines(const std::initializer_list<std::string>& lines,
 
 inline void WaitForEnter(
 	const std::string& prompt = "  Press Enter to continue...") {
+	if (Headless) return;
 #ifdef __EMSCRIPTEN__
 	while (std::cin.rdbuf()->in_avail() > 0) std::cin.get();
 	std::cout << prompt;

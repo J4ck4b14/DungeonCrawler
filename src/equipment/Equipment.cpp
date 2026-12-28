@@ -109,6 +109,7 @@ int Weapon::CalculateDamage(int strength, int speed, int intelligence) const {
 	const double spd = static_cast<double>(speed);
 	const double intellect = static_cast<double>(intelligence);
 	double damage = 1.0;
+#ifdef DUNGEON_BALANCE_BASELINE
 	switch (archetype_) {
 	case WeaponArchetype::Sword:
 		damage = 3.0 + weaponRank_ + std::max(0.0, 0.25 * str) + std::max(0.0, 0.20 * intellect); break;
@@ -123,6 +124,25 @@ int Weapon::CalculateDamage(int strength, int speed, int intelligence) const {
 	case WeaponArchetype::Rapier:
 		damage = weaponRank_ + std::max(0.0, 2.0 * spd + 2.0 * intellect); break;
 	}
+#else
+	// Each family has a dominant attribute, without old threshold cliffs.
+	// STR costs one stat point per two units; SPD already grants initiative
+	// and sometimes a second action. Rank remains an additive upgrade.
+	switch (archetype_) {
+	case WeaponArchetype::Sword:
+		damage = 4.0 + weaponRank_ + .95 * str + .55 * intellect + .40 * spd; break;
+	case WeaponArchetype::WalkingStick:
+		damage = 3.0 + weaponRank_ + .75 * intellect + .25 * str; break;
+	case WeaponArchetype::Scimitar:
+		damage = 3.0 + weaponRank_ + .95 * spd + .50 * str; break;
+	case WeaponArchetype::Dagger:
+		damage = 3.0 + weaponRank_ + .85 * spd + .30 * intellect + .20 * str; break;
+	case WeaponArchetype::Claymore:
+		damage = 4.0 + weaponRank_ + 1.80 * std::max(0.0, str - 2.0) + .25 * spd; break;
+	case WeaponArchetype::Rapier:
+		damage = 3.0 + weaponRank_ + .80 * spd + .90 * intellect + .25 * str; break;
+	}
+#endif
 	return std::max(1, static_cast<int>(std::floor(damage)));
 }
 const std::vector<Enchantment>& Weapon::GetEnchantments() const { return enchantments_; }
@@ -167,7 +187,13 @@ ApparelEffects Apparel::GetDerivedEffects() const {
 		double spellMultiplier = 0.35;
 		if (slot_ == ApparelSlot::Head) spellMultiplier = 0.60;
 		else if (slot_ == ApparelSlot::Hands) spellMultiplier = 0.90;
-		else if (slot_ == ApparelSlot::Torso) spellMultiplier = 0.70;
+		else if (slot_ == ApparelSlot::Torso) {
+#ifdef DUNGEON_BALANCE_BASELINE
+            spellMultiplier = 0.70;
+#else
+            spellMultiplier = 1.10; // a dedicated caster invests in the robe
+#endif
+        }
 		effects.spellPower = ScaledRank(itemRank_, spellMultiplier);
 		if (slot_ == ApparelSlot::Torso) effects.maxMana = ScaledRank(itemRank_, 1.50);
 		else if (slot_ == ApparelSlot::Head || slot_ == ApparelSlot::Hands)

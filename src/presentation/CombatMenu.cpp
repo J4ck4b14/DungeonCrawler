@@ -35,7 +35,7 @@ TurnAction ChooseAction(Player& player) {
 
 		std::cout << "\n" << player.GetName() << "'s turn:\n"
 			<< "  1. Attack\n"
-			<< "  2. Defend (react to incoming attacks)\n"
+			<< "  2. Defend (parry)\n"
 			<< "  3. Cast Spell\n"
 			<< "  4. Use Item\n"
 			<< "  5. Inspect Enemy\n"
@@ -46,9 +46,9 @@ TurnAction ChooseAction(Player& player) {
 		switch (choice) {
 	case 1: {
 		std::cout << "  Choose attack style:\n"
-			<< "    1. Slash  (1.0x STR, 15% crit for 1.5x)\n"
-			<< "    2. Thrust (0.8x STR; 1.0x + pierce vs WRONG stance, parryable by Anti-Thrust)\n"
-			<< "    3. Bash   (1.3x STR, 15% whiff + self-damage)\n"
+			<< "    1. Slash  (1.0x weapon damage, 15% crit for 1.5x)\n"
+			<< "    2. Thrust (0.8x weapon damage; 1.0x + pierce vs WRONG stance, parryable by Anti-Thrust)\n"
+			<< "    3. Bash   (1.3x weapon damage, 15% whiff + self-damage)\n"
 			<< "    0. Back\n"
 			<< "    > ";
 		int attackChoice = ReadChoice(0, 3, "    Invalid. Enter 0-3: ");

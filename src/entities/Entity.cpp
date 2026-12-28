@@ -25,6 +25,7 @@ StatusContainer& Entity::GetStatuses() { return statuses_; }
 const StatusContainer& Entity::GetStatuses() const { return statuses_; }
 
 void Entity::ReceiveDamage(int dmg) {
+	if (IsDamageImmune()) return;
 	if (defending_) {
 		dmg /= 2;
 	}
@@ -65,7 +66,12 @@ bool Entity::KnowsSpell(const std::string& name) const {
 }
 
 StatusTurnResult Entity::ProcessStatusTurn(bool regenerationSuppressed) {
-	StatusTurnResult result = statuses_.ProcessTurnStart(regenerationSuppressed);
+	// A sealed core must not be bypassed through passive damage or freeze.
+    if(IsDamageImmune()){
+        for(auto type:{StatusType::Poison,StatusType::Burn,StatusType::Bleed,StatusType::Freeze})
+            statuses_.Clear(type);
+    }
+    StatusTurnResult result = statuses_.ProcessTurnStart(regenerationSuppressed);
 	result.poisonDamage = std::min(currentHp_, result.poisonDamage);
 	currentHp_ -= result.poisonDamage;
 	result.burnDamage = std::min(currentHp_, result.burnDamage);

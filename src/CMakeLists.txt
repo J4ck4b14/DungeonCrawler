@@ -2,10 +2,15 @@
 
 set(DUNGEON_LIBRARY_SOURCES
     audio/MusicSystem.cpp
+    audio/CombatFeedback.cpp
     combat/CombatSystem.cpp
 	combat/DeathSaveRules.cpp
     combat/DefensePatterns.cpp
     combat/DefenseRules.cpp
+    combat/ParryRules.cpp
+    expedition/ExpeditionWorld.cpp
+    expedition/ExpeditionSession.cpp
+    presentation/ExpeditionMode.cpp
     combat/EncounterRules.cpp
     combat/SpellRules.cpp
     core/Bestiary.cpp
@@ -33,6 +38,7 @@ set(DUNGEON_LIBRARY_SOURCES
     platform/TerminalDisplay.cpp
     presentation/CombatDisplay.cpp
     presentation/DefenseQTE.cpp
+    presentation/ParryQTE.cpp
     presentation/CombatMenu.cpp
     presentation/AudioMenu.cpp
     presentation/ExplorationDisplay.cpp
@@ -99,6 +105,16 @@ if(BUILD_TESTING)
     target_link_libraries(DungeonCrawlerTests PRIVATE DungeonGame)
     configure_dungeon_target(DungeonCrawlerTests)
     add_test(NAME DungeonCrawlerRules COMMAND DungeonCrawlerTests)
+
+    add_executable(DungeonCrawlerExpeditionTests ../tests/ExpeditionTests.cpp)
+    target_link_libraries(DungeonCrawlerExpeditionTests PRIVATE DungeonGame)
+    configure_dungeon_target(DungeonCrawlerExpeditionTests)
+    add_test(NAME DungeonCrawlerExpeditionRules COMMAND DungeonCrawlerExpeditionTests)
+    add_executable(DungeonCrawlerBots ../tests/CombatBots.cpp)
+    target_link_libraries(DungeonCrawlerBots PRIVATE DungeonGame)
+    configure_dungeon_target(DungeonCrawlerBots)
+    add_test(NAME DungeonCrawlerBotsSmoke COMMAND DungeonCrawlerBots --balance-combat combat-smoke.csv 1)
+    add_test(NAME DungeonCrawlerExpeditionBotsSmoke COMMAND DungeonCrawlerBots --expedition expedition-smoke.csv 1)
 
 	add_executable(DungeonCrawlerValidation ../tests/ValidationReport.cpp)
 	target_link_libraries(DungeonCrawlerValidation PRIVATE DungeonGame)

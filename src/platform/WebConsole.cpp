@@ -44,6 +44,13 @@ EM_ASYNC_JS(int, js_term_wait_key, (int timeoutMs), {
 	return await termWaitKey(timeoutMs);
 });
 
+EM_JS(void, js_term_set_timed, (int active), {
+    if (typeof termSetTimedInput === 'function') termSetTimedInput(!!active);
+});
+EM_ASYNC_JS(void, js_term_sync_display, (), {
+    if (typeof termSyncDisplay === 'function') await termSyncDisplay();
+});
+
 // ---- Output streambuf: every write goes straight to the terminal ----
 
 namespace {
@@ -127,6 +134,9 @@ void Install() {
 int WaitKey(int timeoutMs) {
 	return js_term_wait_key(timeoutMs);
 }
+
+void SetTimedInput(bool active) { js_term_set_timed(active ? 1 : 0); }
+void SynchronizeDisplay() { js_term_sync_display(); }
 
 void Sleep(int ms) {
 	emscripten_sleep(ms);

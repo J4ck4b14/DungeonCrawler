@@ -3,8 +3,8 @@
 // Resolves turn-based combat between the player and an enemy.
 //
 // Combat flow: actors resolve in initiative order each round.
-// Player defense is reactive: commit to Defend, then catch falling key cues.
-// Each defended beat reduces its share of the hit; an all-perfect sequence parries.
+// Player defense: commit to Defend, read release cues and respond once per impact.
+// A prepared guard mitigates misses; ripostes reward clean execution and are capped per round.
 //
 //
 // Attack style balance:
@@ -14,9 +14,9 @@
 //
 // Reactive Defense:
 //   PERFECT beat: contributes no damage.
-//   BLOCK beat:   contributes half damage.
-//   MISSED beat:  contributes full damage for that beat only.
-//   ALL PERFECT:  automatic counter.
+//   BLOCK beat:   contributes reduced chip damage.
+//   MISSED beat:  contributes most damage for that beat only.
+//   CLEAN SEQUENCE: riposte once per round.
 // Enemy guards retain hidden directional stances.
 //
 // Enemy intent is planned at round start. Species behavior determines whether
@@ -25,6 +25,10 @@
 #include "CombatSystem.h"
 #include "CombatRules.h"
 #include "DefenseRules.h"
+#include "ParryRules.h"
+#include "CombatDriver.h"
+#include "presentation/ParryQTE.h"
+#include "presentation/EnemyIntent.h"
 #include "SpellRules.h"
 #include "entities/Player.h"
 #include "entities/Enemy.h"
@@ -86,8 +90,8 @@ static void ApplySpellOnHit(Entity& caster, Entity& target, const Spell& spell,
 static const char* DefensePatternDiscovery(EnemyArchetype archetype) {
 	switch (archetype) {
 	case EnemyArchetype::Witch: return "serpentine cadence witnessed";
-	case EnemyArchetype::DarkMage: return "sparse grouped cadence witnessed";
-	case EnemyArchetype::Giant: return "clustered attack witnessed";
+	case EnemyArchetype::DarkMage: return "arcane pulses witnessed";
+	case EnemyArchetype::Giant: return "heavy commitment witnessed";
 	case EnemyArchetype::Werewolf: return "burst rhythm witnessed";
 	case EnemyArchetype::Dragon: return "mixed apex pattern witnessed";
 	default: return "defense cadence witnessed";
@@ -97,60 +101,130 @@ static const char* DefensePatternDiscovery(EnemyArchetype archetype) {
 struct CombatRuntime {
 	bool aegisCoilUsedThisRound = false;
 	bool defenseQteOccurred = false;
+	bool riposteUsedThisRound = false;
+	bool* riposteCharge = nullptr;
+	CombatDriver* driver = nullptr;
+    int round = 1;
 };
 
 static bool ResolveReactiveDefense(Entity& attacker, Entity& target,
 	const TurnAction& action, const Spell* spell, int damage,
-	GameStats& stats, CombatRuntime* runtime, Bestiary* bestiary) {
+	GameStats& stats, CombatRuntime* runtime, Bestiary* bestiary, int physicalPart=0) {
 	if (!target.IsDefending()) return false;
 	Player* player = dynamic_cast<Player*>(&target);
 	if (!player) return false;
 
-	const Enemy* enemy = dynamic_cast<const Enemy*>(&attacker);
+	Enemy* enemy = dynamic_cast<Enemy*>(&attacker);
 	static RNG patternRng;
-	const DefenseChallenge challenge = DefenseRules::BuildChallenge(
-		action, spell,
-		enemy ? enemy->GetArchetype() : EnemyArchetype::Slime,
-		enemy ? enemy->GetRank() : 1,
-		attacker.GetSpeed(), attacker.GetStrength(), player->GetSpeed(),
-		patternRng.NextInt(0, 3));
+	CombatDriver* driver = runtime ? runtime->driver : nullptr;
+	const bool legacy = driver && driver->legacyV2;
+	const auto species = enemy ? enemy->GetArchetype() : EnemyArchetype::Slime;
+	const int rank = enemy ? enemy->GetRank() : 1;
+	// V4.2 choreography is authored and cycles predictably by round and
+    // action family. Legacy comparison drivers retain their original RNG.
+    const int variant = (legacy||(driver&&driver->legacyV3))?patternRng.NextInt(0,3):
+        ((runtime?runtime->round-1:0)+static_cast<int>(species)+static_cast<int>(action.attackStyle)+
+         (spell?std::max(0,action.spellIndex):0))%4;
+	DefenseOutcome defense;
+	ParryOutcome parry;
+	if (legacy) {
+		const auto challenge = DefenseRules::BuildChallenge(action, spell, species, rank,
+			attacker.GetSpeed(), attacker.GetStrength(), player->GetSpeed(), variant);
+		defense = driver->legacyParry(challenge);
+		parry.defense = defense;
+		parry.ripostePercent = defense.result == DefenseResult::PerfectParry ? 100 : 0;
+	}
+	else {
+		const auto challenge = driver && driver->legacyV3
+            ? ParryRules::BuildV3(action, spell, species, rank, attacker.GetSpeed(), player->GetSpeed(), variant)
+            : ParryRules::Build(action, spell, species, rank, attacker.GetSpeed(), player->GetSpeed(), variant, physicalPart>0);
+		parry = driver ? driver->parry(challenge) : ParryQTE::Run(challenge);
+		defense = parry.defense;
+	}
 	if (enemy && bestiary) bestiary->RecordBehaviorObserved(enemy->GetName(),
 		DefensePatternDiscovery(enemy->GetArchetype()));
-	const DefenseOutcome defense = DefenseQTE::Run(challenge);
 	const DefenseResult result = defense.result;
+    // The seal opens on a genuine perfect parry, irrespective of riposte charge.
+    // Unlock BEFORE the counter so its reward is real.
+    if(result==DefenseResult::PerfectParry&&enemy&&enemy->BreakParrySeal()){
+        Console::PrintSlow("  Core exposed!",180);
+    }
 	if (runtime) runtime->defenseQteOccurred = true;
-
-	if (result == DefenseResult::PerfectParry) {
-		Console::PrintSlow("  ** PERFECT PARRY! No damage received. **");
-		const int counter = action.type == ActionType::CastSpell
-			? CombatRules::MagicCounterDamage(player->GetStrength())
-			: CombatRules::PhysicalCounterDamage(player->GetStrength());
+	if (driver) {
+		++driver->defenseChallenges;
+		driver->perfect += defense.perfectCount;
+		driver->block += defense.blockCount;
+		driver->miss += defense.missCount;
+		driver->fullParries += result == DefenseResult::PerfectParry;
+		driver->guardedIncoming += damage;
+	}
+	const bool canRiposte = legacy || !runtime || (!runtime->riposteUsedThisRound
+		&& (!runtime->riposteCharge || *runtime->riposteCharge));
+	const bool riposte = parry.ripostePercent > 0 && canRiposte && !attacker.IsDamageImmune();
+	if (riposte) {
+		const int counter = legacy
+			? (spell ? CombatRules::MagicCounterDamage(player->GetStrength())
+				: CombatRules::PhysicalCounterDamage(player->GetStrength()))
+			: ParryRules::CounterDamage(player->GetWeaponDamage(), player->GetIntelligence(),
+				spell != nullptr, parry.ripostePercent);
+		const int before = attacker.GetHP();
 		attacker.ReceiveDamage(counter);
-		stats.totalDamageDealt += counter;
-		Console::PrintSlow("  " + player->GetName() + " counters "
-			+ attacker.GetName() + " for " + std::to_string(counter) + " damage!");
-		if (player->HasRelic(RelicId::RiposteSeal)) {
+		const int dealt = before - attacker.GetHP();
+		stats.totalDamageDealt += dealt;
+		if (runtime && !legacy) {
+			runtime->riposteUsedThisRound = true;
+			if (runtime->riposteCharge) *runtime->riposteCharge = false;
+		}
+#ifndef DUNGEON_BALANCE_BASELINE
+        // Focus rewards the same skill for every build. Only a charged full
+        // parry grants mana; no passive regeneration, block or repeat farming.
+        if (!legacy && !(driver && driver->legacyV3) && result == DefenseResult::PerfectParry
+            && player->GetIntelligence() > 0) {
+            const int manaBefore = player->GetMana();
+            player->RestoreMana(std::min(3, 1 + player->GetIntelligence() / 4));
+            const int restored = player->GetMana() - manaBefore;
+            if (restored > 0) Console::PrintSlow("  (Focus: +" + std::to_string(restored) + " Mana.)");
+        }
+#endif
+		if (driver) ++driver->ripostes;
+		Console::PrintSlow("  ** " + std::string(result == DefenseResult::PerfectParry
+			? "PERFECT PARRY" : "CLEAN GUARD") + " - RIPOSTE: "
+			+ std::to_string(dealt) + " damage! **", 300);
+		if (player->HasRelic(RelicId::RiposteSeal) && result == DefenseResult::PerfectParry) {
 			player->ApplyPowerBuff(20, 1);
 			Console::PrintSlow("  (Riposte Seal: your next damaging action is empowered.)");
 		}
+	}
+	if (result == DefenseResult::PerfectParry) {
+		if (!riposte) Console::PrintSlow("  ** PERFECT PARRY! Riposte spent - attack to recharge. **", 300);
 		return true;
 	}
-
+	if(attacker.IsDamageImmune()){
+        Console::PrintSlow("  Core still sealed. Perfect parry to open it.",180);
+    }else if (!legacy && parry.ripostePercent > 0 && !riposte){
+        Console::PrintSlow("  Clean guard - attack to recharge riposte.", 250);
+    }
+	const bool mixed=physicalPart>0 && parry.physicalPercent>=0 && parry.magicPercent>=0;
+    auto chip=[](int d,int pct){return (d*pct+99)/100;};
+    const int magicChip=mixed?chip(damage-physicalPart,parry.magicPercent):0;
+    const int guardedDamage = legacy ? DefenseRules::DamageAfterDefense(damage, defense)
+        : mixed ? chip(physicalPart,parry.physicalPercent)+magicChip : ParryRules::DamageAfterGuard(damage, parry);
 	const int hpBefore = player->GetHP();
 	if (result == DefenseResult::Block) {
 		const bool wasDefending = player->IsDefending();
 		player->SetDefending(false);
-		player->ReceiveDamage(DefenseRules::DamageAfterDefense(damage, defense));
+		player->ReceiveDamage(guardedDamage);
 		player->SetDefending(wasDefending);
 		const int damageTaken = hpBefore - player->GetHP();
+		if (driver) driver->guardedTaken += damageTaken;
 		stats.totalDamageTaken += damageTaken;
 		const std::string guardLabel = defense.missCount > 0 ? "PARTIAL GUARD" : "BLOCK";
 		Console::PrintSlow("  ** " + guardLabel + "! Damage reduced to "
-			+ std::to_string(damageTaken) + ". **");
+			+ std::to_string(damageTaken) + ". **", 300);
 		ApplyOnHitRelics(attacker, *player, damageTaken, false);
 		if (spell) {
 			static RNG spellRng;
-			ApplySpellOnHit(attacker, *player, *spell, damageTaken, false, spellRng,
+			ApplySpellOnHit(attacker, *player, *spell, mixed?std::min(magicChip,damageTaken):damageTaken, false, spellRng,
 				stats, bestiary);
 		}
 		else ApplyEnemyOnHitStatus(attacker, *player, damageTaken, bestiary);
@@ -168,16 +242,17 @@ static bool ResolveReactiveDefense(Entity& attacker, Entity& target,
 
 	const bool wasDefending = player->IsDefending();
 	player->SetDefending(false);
-	player->ReceiveDamage(DefenseRules::DamageAfterDefense(damage, defense));
+	player->ReceiveDamage(guardedDamage);
 	player->SetDefending(wasDefending);
 	const int damageTaken = hpBefore - player->GetHP();
+	if (driver) driver->guardedTaken += damageTaken;
 	stats.totalDamageTaken += damageTaken;
-	Console::PrintSlow("  ** GUARD BREAK! Full damage: "
-		+ std::to_string(damageTaken) + ". **");
+	Console::PrintSlow(legacy ? "  ** GUARD BREAK! Full damage: " + std::to_string(damageTaken) + ". **" : "  ** GUARD SHAKEN! Damage: "
+		+ std::to_string(damageTaken) + ". **", 300);
 	ApplyOnHitRelics(attacker, *player, damageTaken, false);
 	if (spell) {
 		static RNG spellRng;
-		ApplySpellOnHit(attacker, *player, *spell, damageTaken, false, spellRng,
+		ApplySpellOnHit(attacker, *player, *spell, mixed?std::min(magicChip,damageTaken):damageTaken, false, spellRng,
 			stats, bestiary);
 	}
 	else ApplyEnemyOnHitStatus(attacker, *player, damageTaken, bestiary);
@@ -194,6 +269,10 @@ static SpellHitResult ResolveDamageSpellHit(Entity& actor, Entity& target,
 	Enemy* enemyTarget, bool isPlayer, Bestiary* bestiary,
 	CombatRuntime* runtime, RNG& rng) {
 	SpellHitResult result;
+    if(target.IsDamageImmune()){
+        Console::PrintSlow("  Sealed core - choose Defend, then parry.",180);
+        return result;
+    }
 	result.hitWeakness = enemyTarget && spell.element == enemyTarget->GetWeakness();
 	if (result.hitWeakness) {
 		damage = static_cast<int>(damage * CombatRules::WeaknessMultiplier);
@@ -204,13 +283,27 @@ static SpellHitResult ResolveDamageSpellHit(Entity& actor, Entity& target,
 				+ "! Added to bestiary! **");
 		}
 	}
+    int physicalPart=0;
+    const auto* monster=dynamic_cast<const Enemy*>(&actor);
+    const auto* hero=dynamic_cast<const Player*>(&target);
+    if(!isPlayer && monster && hero && runtime && (!runtime->driver || (!runtime->driver->legacyV2 && !runtime->driver->legacyV3))
+        && monster->GetArchetype()==EnemyArchetype::Dragon && spell.element==SpellElement::Fire && runtime->round%3!=0){
+        int raw=damage*40/100;
+        physicalPart=raw>0?EquipmentRules::MitigatePhysicalDamage(raw,hero->GetArmor()):0;
+        damage=damage-raw+physicalPart;
+        Console::PrintSlow("  The dragon lashes its tail, then draws a deep breath.",180);
+    }
+    if(!isPlayer && !target.IsDefending() && monster && (!runtime || !runtime->driver)){
+        const auto c=ParryRules::Build(action,&spell,monster->GetArchetype(),monster->GetRank(),actor.GetSpeed(),target.GetSpeed(),0,physicalPart>0);
+        if(!c.beats.empty())Console::PrintSlow("  "+c.beats.front().tell+"...",c.beats.front().windupMs);
+    }
 	Console::PrintSlow("  " + actor.GetName() + " casts " + spell.name
 		+ " [" + spell.GetElementName() + "] at " + target.GetName() + " for "
 		+ std::to_string(damage) + " damage!"
 		+ (result.hitWeakness ? " It's super effective!" : ""));
 
 	if (!isPlayer && ResolveReactiveDefense(actor, target, action, &spell,
-		damage, stats, runtime, bestiary)) return result;
+		damage, stats, runtime, bestiary, physicalPart)) return result;
 
 	if (target.IsDefending() && target.GetDefenseStance() == DefenseStance::AntiMagic) {
 		Console::PrintSlow("  ** MAGIC PARRY! " + target.GetName()
@@ -248,7 +341,7 @@ static SpellHitResult ResolveDamageSpellHit(Entity& actor, Entity& target,
 		stats.totalDamageTaken += result.damage;
 		ApplyOnHitRelics(actor, target, result.damage, false);
 	}
-	ApplySpellOnHit(actor, target, spell, result.damage, isPlayer, rng, stats, bestiary);
+	ApplySpellOnHit(actor, target, spell, std::min(result.damage,damage-physicalPart), isPlayer, rng, stats, bestiary);
 	return result;
 }
 
@@ -276,6 +369,18 @@ static void ExecuteAction(Entity& actor, Entity& target, const TurnAction& actio
 	switch (action.type) {
 
 	case ActionType::Attack: {
+        if(target.IsDamageImmune()){
+            if(isPlayer)stats.RecordPhysicalAttack();
+            Console::PrintSlow("  Sealed core - choose Defend, then parry.",180);
+            break;
+        }
+        const auto* lessonEnemy=dynamic_cast<const Enemy*>(&actor);
+        const bool slimeLesson=!isPlayer&&lessonEnemy&&lessonEnemy->IsParryLesson();
+        if(!isPlayer && !target.IsDefending() && (!runtime || !runtime->driver)){
+            const auto* e=dynamic_cast<const Enemy*>(&actor);
+            if(e){auto c=ParryRules::Build(action,nullptr,e->GetArchetype(),e->GetRank(),e->GetSpeed(),target.GetSpeed(),0);
+                if(!c.beats.empty())Console::PrintSlow("  "+c.beats.front().tell+"...",c.beats.front().windupMs);}
+        }
 		static RNG rng;
 		const int baseStrength = actor.GetStrength();
 		const int baseDamage = isPlayer
@@ -293,7 +398,7 @@ static void ExecuteAction(Entity& actor, Entity& target, const TurnAction& actio
 			// Lucky Coin: doubled crit chance for the player
 			if (isPlayer && static_cast<Player&>(actor).HasRelic(RelicId::LuckyCoin))
 				critChance = CombatRules::LuckyCoinCritChance;
-			if (rng.Chance(critChance)) {
+			if (!slimeLesson && rng.Chance(critChance)) {
 				dmg = static_cast<int>(baseDamage * CombatRules::SlashCritMultiplier);
 				crit = true;
 			}
@@ -364,6 +469,7 @@ static void ExecuteAction(Entity& actor, Entity& target, const TurnAction& actio
 			}
 		}
 
+		if(slimeLesson)dmg=std::min(dmg,2);
 		std::string hitMsg;
 		switch (action.attackStyle) {
 		case AttackStyle::Slash:
@@ -399,7 +505,10 @@ static void ExecuteAction(Entity& actor, Entity& target, const TurnAction& actio
 				" A vicious strike!",
 			});
 		}
-		Console::PrintSlow("  " + hitMsg);
+		if (!isPlayer && target.IsDefending())
+            Console::PrintSlow("  " + actor.GetName() + " commits to the strike - " +
+                std::to_string(dmg) + " threatened damage" + (crit ? " (critical)!" : "!"), 180);
+        else Console::PrintSlow("  " + hitMsg);
 
 		// -- Apply damage, handle defense/parry --
 		// A correct stance parries ANY physical style, including Thrust.
@@ -479,7 +588,7 @@ static void ExecuteAction(Entity& actor, Entity& target, const TurnAction& actio
 		actor.SetDefending(true);
 		if (isPlayer) {
 			Console::PrintSlow("  " + actor.GetName()
-				+ " enters a reactive guard. Read the lane and catch the impact!");
+				+ " braces for impact. Wait for STRIKE and press its letter.");
 		}
 		else {
 			actor.SetDefenseStance(action.defenseStance);
@@ -963,11 +1072,41 @@ static StatusTurnResult ProcessTurnStatuses(Entity& entity, bool isPlayer,
 
 bool CombatSystem::ResolveCombat(Player& player, std::vector<Enemy>& enemies,
 	std::set<std::string>& seenEnemyTypes, GameStats& gameStats,
-	Bestiary& bestiary) {
+	Bestiary& bestiary, CombatDriver* driver, bool awardProgress, EncounterInitiative opening, int ambushDamage, int ambushIndex) {
+	Console::HeadlessScope headless(driver != nullptr);
+	// Guard lasts until the next player action, but never across encounters.
+	// Keep legacy rules unchanged in the V2 comparison driver.
+	struct EncounterGuard {
+		Player& player;
+		bool enabled;
+		EncounterGuard(Player& p, bool on) : player(p), enabled(on) {
+			if (enabled) player.SetDefending(false);
+		}
+		~EncounterGuard() { if (enabled) player.SetDefending(false); }
+	} encounterGuard(player, !driver || !driver->legacyV2);
+	if (driver) { driver->rounds = 0; driver->timedOut = false; }
 	if (enemies.empty()) return true;
 
-	Console::Clear();
+	const bool modern=!driver||(!driver->legacyV2&&!driver->legacyV3);
+    if(modern)for(auto& enemy:enemies)enemy.BeginParryLesson();
+    Console::Clear();
 	CombatDisplay::PrintEncounterIntro(enemies);
+    if(opening==EncounterInitiative::PlayerFirst){
+        Console::PrintSlow("  You seize the initiative.",180);
+        if(ambushDamage>0&&ambushIndex>=0&&ambushIndex<static_cast<int>(enemies.size())){
+            auto& target=enemies[ambushIndex];
+            const int damage=std::min(ambushDamage,std::max(0,target.GetHP()-1));
+            const int before=target.GetHP();
+            target.ReceiveDamage(damage);
+            const int dealt=before-target.GetHP();
+            gameStats.totalDamageDealt+=dealt;
+            if(dealt)Console::PrintSlow("  BLIND-SIDE STRIKE: "+std::to_string(dealt)+" bonus damage!",180);
+            else if(target.IsDamageImmune())Console::PrintSlow("  The sealed core resists the ambush.",180);
+        }
+    }else if(opening==EncounterInitiative::EnemyFirst){
+        Console::PrintSlow("  Enemy initiative! Brace for the opening strike. Riposte uncharged.",180);
+        player.SetDefending(true);
+    }
 
 	std::vector<EnemyKnowledge> knowledge(enemies.size(), EnemyKnowledge::None);
 	for (size_t i = 0; i < enemies.size(); ++i) {
@@ -985,12 +1124,18 @@ bool CombatSystem::ResolveCombat(Player& player, std::vector<Enemy>& enemies,
 
 	// Turn loop
 	bool deathSaveUsed = false;
+	bool riposteCharge = opening!=EncounterInitiative::EnemyFirst;
 	bool huntersLensAvailable = player.HasRelic(RelicId::HuntersLens);
 	int roundNumber = 1;
 	static RNG commitmentRng;
 
 	while (player.IsAlive() && CountLivingEnemies(enemies) > 0) {
-		const std::vector<int> initiativeOrder = BuildInitiativeOrder(player, enemies);
+		std::vector<int> initiativeOrder = BuildInitiativeOrder(player, enemies);
+        if(roundNumber==1&&opening!=EncounterInitiative::Normal){
+            auto pos=std::find(initiativeOrder.begin(),initiativeOrder.end(),-1);
+            if(opening==EncounterInitiative::PlayerFirst)std::rotate(initiativeOrder.begin(),pos,pos+1);
+            else std::rotate(pos,pos+1,initiativeOrder.end());
+        }
 		int fastestEnemySpeed = 1;
 		std::vector<int> enemyActions(enemies.size(), 0);
 		std::vector<TurnAction> plannedActions(enemies.size());
@@ -1001,15 +1146,22 @@ bool CombatSystem::ResolveCombat(Player& player, std::vector<Enemy>& enemies,
 		for (size_t i = 0; i < enemies.size(); ++i) {
 			if (!enemies[i].IsAlive()) continue;
 			fastestEnemySpeed = std::max(fastestEnemySpeed, enemies[i].GetSpeed());
-			enemyActions[i] = enemies[i].ActionsPerRound(player.GetSpeed());
+			enemyActions[i] = enemies[i].IsParryLesson()?1:enemies[i].ActionsPerRound(player.GetSpeed());
 			plannedActions[i] = enemies[i].DecideTurn();
 			plannedIntentPending[i] = true;
-			plannedCommitments[i] = EnemyBehavior::RollEarlyCommitment(
+			plannedCommitments[i] = enemies[i].IsParryLesson()||EnemyBehavior::RollEarlyCommitment(
 				enemies[i], plannedActions[i], commitmentRng);
 			weaknessKnown[i] = bestiary.IsWeaknessKnown(enemies[i].GetName());
 		}
 		const int playerActions = player.ActionsPerRound(fastestEnemySpeed);
 		CombatRuntime runtime;
+		runtime.driver = driver;
+        runtime.round=roundNumber;
+		runtime.riposteCharge = &riposteCharge;
+		if (driver) {
+			if (roundNumber > driver->maxRounds) { driver->timedOut = true; break; }
+			driver->rounds = roundNumber;
+		}
 
 		CombatDisplay::PrintRoundHeader(roundNumber, player, enemies, knowledge,
 			weaknessKnown, initiativeOrder, plannedActions, plannedIntentPending,
@@ -1035,12 +1187,39 @@ bool CombatSystem::ResolveCombat(Player& player, std::vector<Enemy>& enemies,
 				player.SetDefending(false);
 				const StatusTurnResult status = ProcessTurnStatuses(
 					player, true, gameStats, &bestiary);
-				if (!player.IsAlive()) AttemptDeathSave(player, deathSaveUsed);
+				if (!player.IsAlive() && !driver) AttemptDeathSave(player, deathSaveUsed);
 				if (!player.IsAlive() || status.skipAction) continue;
 
-				TurnAction action = CombatMenu::ChooseAction(player);
+				CombatChoice choice;
+				if (driver) {
+					std::vector<std::string> intents(enemies.size());
+					for (std::size_t i = 0; i < enemies.size(); ++i)
+						if (plannedIntentPending[i] && enemies[i].IsAlive())
+							intents[i] = EnemyIntent::Describe(enemies[i], plannedActions[i],
+								EnemyIntent::DetermineClarity(enemies[i], plannedActions[i],
+								knowledge[i], player.GetIntelligence(), plannedCommitments[i]));
+                    driver->visibleHp.assign(enemies.size(), std::nullopt);
+                    driver->visibleWeakness.assign(enemies.size(), std::nullopt);
+                    driver->riposteReady = riposteCharge && !runtime.riposteUsedThisRound;
+                    driver->actionsRemaining = playerActions - actionNumber;
+                    for (std::size_t i = 0; i < enemies.size(); ++i) {
+                        if (knowledge[i] >= EnemyKnowledge::Partial) driver->visibleHp[i] = enemies[i].GetHP();
+                        if (bestiary.IsWeaknessKnown(enemies[i].GetName())) driver->visibleWeakness[i] = enemies[i].GetWeakness();
+                    }
+					choice = driver->choose(player, enemies, intents);
+				}
+				else {
+					const bool sealed=std::any_of(enemies.begin(),enemies.end(),[](const Enemy& e){return e.IsAlive()&&e.IsDamageImmune();});
+                    if(sealed)std::cout << "  Defend (2). Press the key when the bar is full.\n";
+                    else std::cout << "  RIPOSTE " << (riposteCharge ? "READY" : "SPENT") << "\n";
+					choice.action = CombatMenu::ChooseAction(player);
+				}
+				TurnAction action = choice.action;
+				if (driver && action.type == ActionType::Defend) ++driver->guardActions;
 				int targetIndex = FirstLivingEnemy(enemies);
-				if (ActionNeedsEnemyTarget(player, action)) {
+				if (driver && choice.target >= 0 && choice.target < static_cast<int>(enemies.size())
+					&& enemies[choice.target].IsAlive()) targetIndex = choice.target;
+				if (!driver && ActionNeedsEnemyTarget(player, action)) {
 					targetIndex = CombatMenu::ChooseTarget(enemies,
 						action.type == ActionType::Inspect
 							? "Which enemy do you inspect?"
@@ -1052,6 +1231,13 @@ bool CombatSystem::ResolveCombat(Player& player, std::vector<Enemy>& enemies,
 				}
 
 				Enemy& target = enemies[targetIndex];
+                // Committing to an offensive action replenishes the riposte
+                // charge, but not the once-per-round cap. Healing never does.
+                if (action.type == ActionType::Attack ||
+                    (action.type == ActionType::CastSpell && action.spellIndex >= 0 &&
+                     action.spellIndex < static_cast<int>(player.GetKnownSpells().size()) &&
+                     player.GetKnownSpells()[action.spellIndex].effect == SpellEffect::Damage))
+                    riposteCharge = true;
 				if (action.type == ActionType::Inspect) {
 					knowledge[targetIndex] = InspectEnemy(
 						player, target, knowledge[targetIndex]);
@@ -1097,7 +1283,7 @@ bool CombatSystem::ResolveCombat(Player& player, std::vector<Enemy>& enemies,
 						wasAlive[i] = enemies[i].IsAlive();
 					}
 					ExecuteAction(player, target, action, gameStats, &target, true,
-						&bestiary, nullptr, &enemies);
+						&bestiary, &runtime, &enemies);
 					for (std::size_t i = 0; i < enemies.size(); ++i) {
 						if (wasAlive[i] && !enemies[i].IsAlive()) {
 							AnnounceEnemyDefeat(enemies, static_cast<int>(i));
@@ -1111,7 +1297,7 @@ bool CombatSystem::ResolveCombat(Player& player, std::vector<Enemy>& enemies,
 							if (observer.IsAlive()) observer.ObservePlayerAction(action);
 						}
 					}
-					if (!player.IsAlive()) AttemptDeathSave(player, deathSaveUsed);
+					if (!player.IsAlive() && !driver) AttemptDeathSave(player, deathSaveUsed);
 				}
 			}
 		};
@@ -1145,8 +1331,14 @@ bool CombatSystem::ResolveCombat(Player& player, std::vector<Enemy>& enemies,
 					action = plannedActions[enemyIndex];
 					plannedIntentPending[enemyIndex] = false;
 					if (!plannedCommitments[enemyIndex]) {
-						if (EnemyBehavior::ShouldReviseUncommittedPlan(enemy, commitmentRng)) {
-							const TurnAction revised = enemy.DecideTurn();
+						const bool historical=driver&&(driver->legacyV2||driver->legacyV3);
+                        const auto species=enemy.GetArchetype();
+                        const bool trickster=species==EnemyArchetype::Goblin||species==EnemyArchetype::Bandit||species==EnemyArchetype::Vampire;
+                        const bool revise=historical?EnemyBehavior::ShouldReviseUncommittedPlan(enemy,commitmentRng):
+                            trickster&&roundNumber%3==2&&action.type==ActionType::Attack;
+                        if (revise) {
+                            TurnAction revised=historical?enemy.DecideTurn():action;
+                            if(!historical)revised.attackStyle=action.attackStyle==AttackStyle::Slash?AttackStyle::Thrust:AttackStyle::Slash;
 							if (!EnemyBehavior::SameAction(action, revised)) {
 								bestiary.RecordBehaviorObserved(enemy.GetName(), "feint witnessed");
 								action = revised;
@@ -1171,7 +1363,7 @@ bool CombatSystem::ResolveCombat(Player& player, std::vector<Enemy>& enemies,
 					AnnounceEnemyDefeat(enemies, enemyIndex);
 					RecordEnemyDefeat(player, enemy, gameStats, bestiary);
 				}
-				if (!player.IsAlive()) AttemptDeathSave(player, deathSaveUsed);
+				if (!player.IsAlive() && !driver) AttemptDeathSave(player, deathSaveUsed);
 				if (runtime.defenseQteOccurred && player.IsAlive()
 					&& CountLivingEnemies(enemies) > 0) {
 					runtime.defenseQteOccurred = false;
@@ -1193,6 +1385,7 @@ bool CombatSystem::ResolveCombat(Player& player, std::vector<Enemy>& enemies,
 		++roundNumber;
 	}
 
+	if (driver && driver->timedOut) return false;
 	for (const Enemy& enemy : enemies) seenEnemyTypes.insert(enemy.GetName());
 
 	if (player.IsAlive()) {
@@ -1200,6 +1393,7 @@ bool CombatSystem::ResolveCombat(Player& player, std::vector<Enemy>& enemies,
 			? "\n  ** You vanquish the " + enemies.front().GetName() + "! **"
 			: "\n  ** The enemy group is broken. You survive the ambush! **");
 		for (Enemy& enemy : enemies) {
+			if (driver || !awardProgress) continue; // isolated expedition snapshots and benchmarks
 			player.GainXP(enemy.GetXPReward());
 			for (const Spell& spell : enemy.GetKnownSpells()) {
 				player.TryLearnSpell(spell);

@@ -6,6 +6,7 @@
 #include "audio/MusicSystem.h"
 #include "platform/ProfileStorage.h"
 #include "presentation/AudioMenu.h"
+#include "presentation/ExpeditionMode.h"
 #include "presentation/ProfileDisplay.h"
 #include "progression/PlayerProfile.h"
 #include <iostream>
@@ -57,14 +58,15 @@ void Game::Run() {
 		std::cout << "  1. Begin a new descent\n"
 			<< "  2. Music settings\n"
 			<< "  3. Quit\n"
+            << "  4. Expedition (experimental)\n"
 			<< "  > ";
 
 		int choice = 0;
 		std::cin >> choice;
-		while (std::cin.fail() || choice < 1 || choice > 3) {
+		while (std::cin.fail() || choice < 1 || choice > 4) {
 			std::cin.clear();
 			std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
-			std::cout << "  Enter 1, 2, or 3: ";
+			std::cout << "  Enter 1, 2, 3, or 4: ";
 			std::cin >> choice;
 		}
 		std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
@@ -81,6 +83,7 @@ void Game::Run() {
 			continue;
 		}
 
+        if(choice==4){MusicSystem::Stop();ExpeditionMode::Run();continue;}
 		if (!savePreferences()) Console::WaitForEnter();
 		MusicSystem::Stop();
 		Console::Clear();
@@ -165,8 +168,8 @@ void Game::RunAdventure(PlayerProfile& profile) {
 	Console::PrintSlow("     In combat, choose your attack style wisely:");
 	Console::PrintSlow("       Slash (reliable + crit), Thrust (anti-defense), Bash (risky power)");
 	Console::PrintSlow("     Watch enemy intent. Intelligence and bestiary knowledge sharpen tells.");
-	Console::PrintSlow("     Defend to catch falling WASD cues as they cross the guard line.");
-	Console::PrintSlow("     Complete the sequence to block; perfect every cue to counter!");
+	Console::PrintSlow("     Defend to brace. Read the windup, then press the letter on STRIKE.");
+	Console::PrintSlow("     One press per impact. Riposte once per round; attack to recharge.");
 	Console::PrintSlow("     Encounters and inspections build lasting Bestiary knowledge.");
 	Console::PrintSlow("");
  

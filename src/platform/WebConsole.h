@@ -19,6 +19,8 @@ void Install();
 // Wait for a single keypress (returns the char code) or 0 on timeout.
 // Used by the HeartbeatQTE death-save minigame.
 int WaitKey(int timeoutMs);
+void SetTimedInput(bool active);
+void SynchronizeDisplay();
 
 // Sleep without blocking the browser main thread (Asyncify).
 void Sleep(int ms);

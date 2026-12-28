@@ -1,5 +1,10 @@
 #include "combat/CombatRules.h"
 #include "combat/DefenseRules.h"
+#include "combat/ParryRules.h"
+#include "combat/CombatSystem.h"
+#include "combat/CombatDriver.h"
+#include "core/GameStats.h"
+#include "core/Bestiary.h"
 #include "combat/EncounterRules.h"
 #include "combat/Spell.h"
 #include "combat/SpellRules.h"
@@ -34,8 +39,10 @@
 namespace {
 
 int failures = 0;
+int checks = 0;
 
 void Expect(bool condition, const std::string& message) {
+	++checks;
 	if (!condition) {
 		std::cerr << "FAILED: " << message << '\n';
 		++failures;
@@ -116,19 +123,33 @@ void TestEquipmentFoundations() {
 	constexpr int strength = 10;
 	constexpr int speed = 10;
 	constexpr int intelligence = 5;
-	Expect(Weapon(WeaponArchetype::Sword, 4).CalculateDamage(strength, speed, intelligence) == 10,
-		"Sword uses WR plus mixed STR and INT scaling");
-	Expect(Weapon(WeaponArchetype::WalkingStick, 4).CalculateDamage(strength, speed, intelligence) == 8,
-		"Walking Stick uses its light STR scaling");
-	Expect(Weapon(WeaponArchetype::Scimitar, 4).CalculateDamage(strength, speed, intelligence) == 26,
-		"Scimitar scales from Speed above three");
-	Expect(Weapon(WeaponArchetype::Dagger, 4).CalculateDamage(strength, speed, intelligence) == 17,
-		"Dagger scales from Speed above eight");
-	Expect(Weapon(WeaponArchetype::Claymore, 4).CalculateDamage(strength, speed, intelligence) == 35,
-		"Claymore scales from Strength above five");
-	Expect(Weapon(WeaponArchetype::Rapier, 4).CalculateDamage(strength, speed, intelligence) == 34,
-		"Rapier combines Speed and Intelligence");
+	Expect(Weapon(WeaponArchetype::Sword, 4).CalculateDamage(strength, speed, intelligence) == 24,
+		"Sword uses balanced STR, INT and SPD scaling");
+	Expect(Weapon(WeaponArchetype::WalkingStick, 4).CalculateDamage(strength, speed, intelligence) == 13,
+		"Walking Stick scales mainly with INT");
+	Expect(Weapon(WeaponArchetype::Scimitar, 4).CalculateDamage(strength, speed, intelligence) == 21,
+		"Scimitar combines Speed and Strength");
+	Expect(Weapon(WeaponArchetype::Dagger, 4).CalculateDamage(strength, speed, intelligence) == 19,
+		"Dagger has continuous Speed scaling");
+	Expect(Weapon(WeaponArchetype::Claymore, 4).CalculateDamage(strength, speed, intelligence) == 24,
+		"Claymore rewards Strength without a damage cliff");
+	Expect(Weapon(WeaponArchetype::Rapier, 4).CalculateDamage(strength, speed, intelligence) == 22,
+		"Rapier combines Speed, Intelligence and light Strength");
 
+    for (auto type : {WeaponArchetype::Sword,WeaponArchetype::WalkingStick,WeaponArchetype::Scimitar,
+            WeaponArchetype::Dagger,WeaponArchetype::Claymore,WeaponArchetype::Rapier}) {
+        for(int attr=2;attr<40;++attr) {
+            Weapon w(type,4);
+            const int d=w.CalculateDamage(attr,attr,attr);
+            Expect(d>=1 && w.CalculateDamage(attr+1,attr,attr)>=d
+                && w.CalculateDamage(attr,attr+1,attr)>=d && w.CalculateDamage(attr,attr,attr+1)>=d,
+                "weapon progression is positive and monotonic");
+            Expect(w.CalculateDamage(attr+2,attr,attr)-d<=4 &&
+                w.CalculateDamage(attr,attr+1,attr)-d<=2 &&
+                w.CalculateDamage(attr,attr,attr+1)-d<=2,
+                "one training point cannot create the former weapon scaling cliff");
+        }
+    }
 	Weapon sword(WeaponArchetype::Sword, 3);
 	Expect(sword.AddEnchantment({EnchantmentType::FireForm, 2})
 		&& !sword.AddEnchantment({EnchantmentType::FireForm, 1})
@@ -1172,6 +1193,106 @@ void TestReactiveDefenseRules() {
 		"Speed modestly helps blocking while perfect timing remains player-skill based");
 }
 
+void TestReleaseParryRules() {
+    using G = DefenseCueGrade;
+    const ParryBeat beat{'W', 450, 250, 410, false,0,0,1,false,"",""};
+    Expect(ParryRules::Grade(beat, {'w', 0}) == G::Perfect &&
+        ParryRules::Grade(beat, {'W', 250}) == G::Perfect,
+        "release window is inclusive and case insensitive");
+    Expect(ParryRules::Grade(beat, {'W', 251}) == G::Block &&
+        ParryRules::Grade(beat, {'W', 410}) == G::Block,
+        "late but valid response blocks");
+    Expect(ParryRules::Grade(beat, {'W', -1}) == G::Miss &&
+        ParryRules::Grade(beat, {'W', 411}) == G::Miss &&
+        ParryRules::Grade(beat, {'A', 180}) == G::Miss &&
+        ParryRules::Grade(beat, {}) == G::Miss, "early, late, wrong and absent inputs miss");
+    const ParryBeat delayed{'W', 500, 300, 450, false, 180,0,1,false,"",""};
+    Expect(ParryRules::Grade(delayed,{'W',120}) == G::Block &&
+        ParryRules::Grade(delayed,{'W',180}) == G::Perfect &&
+        ParryRules::Grade(delayed,{'W',300}) == G::Perfect,
+        "delayed impact rewards timing while early correct release still blocks");
+    auto flawless = ParryRules::Resolve({G::Perfect,G::Perfect});
+    auto clean = ParryRules::Resolve({G::Perfect,G::Block});
+    auto mixed = ParryRules::Resolve({G::Perfect,G::Miss});
+    auto missed = ParryRules::Resolve({G::Miss});
+    Expect(flawless.defense.damagePercent == 0 && flawless.ripostePercent == 100,
+        "flawless guard gets full riposte");
+    Expect(clean.defense.damagePercent == 19 && clean.ripostePercent == 45,
+        "clean but imperfect guard earns smaller riposte");
+    Expect(mixed.defense.damagePercent == 43 && mixed.ripostePercent == 0,
+        "a missed strike does not erase another defended strike");
+    Expect(missed.defense.damagePercent == 85 && missed.ripostePercent == 0 &&
+        ParryRules::DamageAfterGuard(1, missed) == 1, "failed guard has chip, never free immunity");
+    Expect(ParryRules::DamageAfterGuard(4, flawless) == 0 &&
+        ParryRules::DamageAfterGuard(10, clean) == 2, "damage rounds up only when positive");
+    Expect(ParryRules::CounterDamage(10,0,false,100) == 11 &&
+        ParryRules::CounterDamage(3,10,true,100) == 22 &&
+        ParryRules::CounterDamage(10,10,true,0) == 0, "counter uses weapon or INT for magic");
+    bool varied = false, hasFeints = false;
+    for (const auto& species : GetEnemyDefinitions())
+        for (int rank = 1; rank <= 50; ++rank)
+            for (int variant = 0; variant < 4; ++variant)
+                for (auto style : {AttackStyle::Slash, AttackStyle::Thrust, AttackStyle::Bash}) {
+                    TurnAction a; a.type = ActionType::Attack; a.attackStyle = style;
+                    auto c = ParryRules::BuildV3(a,nullptr,species.archetype,rank,10,3,variant);
+                    Expect(!c.beats.empty() && c.beats.size() <= ParryRules::MaxBeats,
+                        "all species, ranks, variants and styles have bounded release sequences");
+                    for (const auto& b : c.beats) {
+                        hasFeints |= b.feint;
+                        varied |= b.lane != 'W';
+                        Expect(DefenseRules::IsValidLane(b.lane) &&
+                            b.windupMs >= ParryRules::MinWindupMs &&
+                            b.perfectMs >= ParryRules::MinPerfectMs &&
+                            b.blockMs >= ParryRules::MinBlockMs &&
+                            b.blockMs > b.perfectMs && b.perfectStartMs >= 0 &&
+                            b.perfectStartMs <= b.perfectMs - 80, "every release is valid and readable");
+                    }
+                }
+    Expect(varied && hasFeints, "release patterns preserve lane variety and feints");
+    TurnAction action; action.type = ActionType::Attack;
+    const auto giant = ParryRules::BuildV3(action,nullptr,EnemyArchetype::Giant,1,1,2,0);
+    const auto wolf = ParryRules::BuildV3(action,nullptr,EnemyArchetype::Werewolf,1,5,2,0);
+    Expect(giant.beats[0].windupMs > wolf.beats[0].windupMs &&
+        giant.beats[0].perfectMs > wolf.beats[0].perfectMs &&
+        giant.beats.size() < wolf.beats.size(), "heavy and burst enemies are distinctly readable");
+    auto fast = ParryRules::BuildV3(action,nullptr,EnemyArchetype::Rat,30,8,50,0);
+    auto slow = ParryRules::BuildV3(action,nullptr,EnemyArchetype::Rat,30,8,1,0);
+    Expect(fast.beats[0].perfectMs == slow.beats[0].perfectMs &&
+        fast.beats[0].blockMs > slow.beats[0].blockMs, "Speed improves recovery but not perfect reaction");
+}
+
+void TestCombatDriverIntegration() {
+    // Execute the real encounter engine with a deterministic perfect responder.
+    // The test checks a concrete multi-enemy pressure case and the riposte cap.
+    Stats heroStats; heroStats.hp=8; heroStats.strength=8; heroStats.speed=7; heroStats.intelligence=8;
+    heroStats.RecalculateDerived();
+    Player player("test",heroStats);
+    player.UseMana(player.GetMana());
+    Stats enemyStats; enemyStats.maxHp=60; enemyStats.strength=3; enemyStats.speed=2;
+    std::vector<Enemy> enemies;
+    enemies.emplace_back("Skeleton",enemyStats,std::vector<Spell>{},1,SpellElement::Arcane,1,EnemyArchetype::Skeleton);
+    enemies.emplace_back("Rat",enemyStats,std::vector<Spell>{},1,SpellElement::Fire,1,EnemyArchetype::Rat);
+    CombatDriver driver; driver.maxRounds=5;
+    driver.choose=[](const Player&, const std::vector<Enemy>&,const std::vector<std::string>&) {
+        CombatChoice c; c.action.type=ActionType::Defend; return c;
+    };
+    driver.parry=[](const ParryChallenge& c) {
+        return ParryRules::Resolve(std::vector<DefenseCueGrade>(c.beats.size(), DefenseCueGrade::Perfect));
+    };
+    Bestiary bestiary; GameStats stats; std::set<std::string> seen;
+    ScopedSimulationSeed seed(98);
+    std::ostringstream sink; auto* prev=std::cout.rdbuf(sink.rdbuf());
+    CombatSystem::ResolveCombat(player,enemies,seen,stats,bestiary,&driver);
+    std::cout.rdbuf(prev);
+    Expect(driver.defenseChallenges > 0 && driver.fullParries == driver.defenseChallenges,
+        "headless driver actually exercises live reactive defense");
+    Expect(driver.ripostes == 1 &&
+        driver.guardedTaken == 0, "perfect guard has no chip but cannot repeat riposte without attacking");
+    Expect(player.GetHP() == player.GetMaxHP(), "perfect committed guard protects hero in encounter");
+    Expect(player.GetMana()==3, "charged flawless parry restores capped focus only once without attacking");
+    Expect(!player.IsDefending(), "guard does not persist outside combat");
+}
+
 void TestPersistentBestiary() {
 	Stats stats;
 	stats.maxHp = 24; stats.strength = 7; stats.speed = 6;
@@ -1333,11 +1454,13 @@ int main() {
 	TestPersistentBestiary();
 	TestDungeonTopologyAndBreaching();
 	TestReactiveDefenseRules();
+	TestReleaseParryRules();
+	TestCombatDriverIntegration();
 
 	if (failures != 0) {
 		std::cerr << failures << " regression test(s) failed.\n";
 		return 1;
 	}
-	std::cout << "All regression tests passed.\n";
+	std::cout << "All regression tests passed (" << checks << " assertions).\n";
 	return 0;
 }

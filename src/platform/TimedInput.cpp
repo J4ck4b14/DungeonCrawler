@@ -15,6 +15,33 @@
 #endif
 
 namespace TimedInput {
+#if defined(__unix__) || defined(__APPLE__)
+namespace { termios sessionPrevious{}; bool sessionRaw = false; }
+#endif
+void BeginSession() {
+#if defined(__EMSCRIPTEN__)
+    WebConsole::SetTimedInput(true);
+#elif defined(__unix__) || defined(__APPLE__)
+    if (!sessionRaw && tcgetattr(STDIN_FILENO, &sessionPrevious) == 0) {
+        termios raw = sessionPrevious;
+        raw.c_lflag &= static_cast<tcflag_t>(~(ICANON | ECHO));
+        sessionRaw = tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0;
+    }
+#endif
+}
+void EndSession() {
+#if defined(__EMSCRIPTEN__)
+    WebConsole::SetTimedInput(false);
+#elif defined(__unix__) || defined(__APPLE__)
+    if (sessionRaw) tcsetattr(STDIN_FILENO, TCSANOW, &sessionPrevious);
+    sessionRaw = false;
+#endif
+}
+void SynchronizeDisplay() {
+#if defined(__EMSCRIPTEN__)
+    WebConsole::SynchronizeDisplay();
+#endif
+}
 
 bool IsRealtimeSupported() {
 #if defined(__EMSCRIPTEN__) || defined(_WIN32) || defined(__unix__) || defined(__APPLE__)
@@ -50,7 +77,7 @@ int WaitForKey(int timeoutMs) {
 	return 0;
 #elif defined(__unix__) || defined(__APPLE__)
 	termios previous{};
-	const bool hasTerminal = tcgetattr(STDIN_FILENO, &previous) == 0;
+	const bool hasTerminal = !sessionRaw && tcgetattr(STDIN_FILENO, &previous) == 0;
 	if (hasTerminal) {
 		termios raw = previous;
 		raw.c_lflag &= static_cast<tcflag_t>(~(ICANON | ECHO));
